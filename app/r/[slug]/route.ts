@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db/client";
 import { TRACKED_LINK_ORDER } from "@/lib/tracking/link-order";
 import {
@@ -7,6 +7,7 @@ import {
   hashRecipientId,
   parseRecipientToken,
 } from "@/lib/tracking/server";
+import { findHostedPage, renderHostedPage } from "@/lib/tracking/hosted-pages";
 
 type RedirectRouteProps = {
   params: Promise<{ slug: string }>;
@@ -33,22 +34,59 @@ export async function GET(request: NextRequest, { params }: RedirectRouteProps) 
     return handleMissingLink(request);
   }
 
-  await prisma.linkClick.create({
-    data: {
-      workspaceId: trackedLink.workspaceId,
-      automationId: trackedLink.automationId,
-      instagramAccountId: trackedLink.automation.instagramAccountId,
-      trackedLinkId: trackedLink.id,
-      ipHash: hashClickIp(getRequestIp(request)),
-      recipientHash: parseRecipientToken(
-        new URL(request.url).searchParams.get("r")
-      ),
-      userAgent: request.headers.get("user-agent"),
-      referrer: request.headers.get("referer"),
-    },
+  const clickData = {
+    workspaceId: trackedLink.workspaceId,
+    automationId: trackedLink.automationId,
+    instagramAccountId: trackedLink.automation.instagramAccountId,
+    trackedLinkId: trackedLink.id,
+    ipHash: hashClickIp(getRequestIp(request)),
+    recipientHash: parseRecipientToken(
+      new URL(request.url).searchParams.get("r")
+    ),
+    userAgent: request.headers.get("user-agent"),
+    referrer: request.headers.get("referer"),
+  };
+  // The click is written after the response goes out, so a slow database
+  // never holds up the person who tapped the button.
+  await afterResponse(async () => {
+    try {
+      await prisma.linkClick.create({ data: clickData });
+    } catch (error) {
+      console.error("[r] failed to log link click", error);
+    }
   });
 
+  // Guide pages copied onto our own domain open as one plain page inside
+  // Instagram's browser, instead of bouncing to claude.ai.
+  const hosted = await findHostedPage(
+    trackedLink.workspaceId,
+    trackedLink.destinationUrl
+  ).catch((error) => {
+    console.error("[r] hosted page lookup failed", error);
+    return null;
+  });
+  if (hosted) {
+    return new NextResponse(renderHostedPage(hosted), {
+      status: 200,
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "private, no-cache",
+        "x-robots-tag": "noindex",
+      },
+    });
+  }
+
   return NextResponse.redirect(trackedLink.destinationUrl, { status: 302 });
+}
+
+// `after` only works inside a request; outside one (tests, scripts) the work
+// just runs inline.
+async function afterResponse(task: () => Promise<void>) {
+  try {
+    after(task);
+  } catch {
+    await task();
+  }
 }
 
 // A link whose campaign was deleted (a disconnect wipes every campaign on the
