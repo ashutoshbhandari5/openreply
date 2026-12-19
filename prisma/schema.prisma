@@ -83,6 +83,7 @@ model Workspace {
   dmLogs            DmLog[]
   trackedLinks      TrackedLink[]
   linkClicks        LinkClick[]
+  hostedPages       HostedPage[]
   webhookEvents     WebhookEvent[]
   operationalEvents OperationalEvent[]
 
@@ -421,4 +422,39 @@ model ZernioConnection {
 model PostbackDelivery {
   id String @id
   createdAt DateTime @default(now())
+}
+
+// A copy of a guide page (e.g. a claude.ai artifact) served from OpenReply's
+// own domain. When a tracked link's destinationUrl matches sourceUrl, /r/<slug>
+// serves this page directly instead of redirecting: claude.ai artifact pages
+// render inside a sandboxed iframe that often loads blank in Instagram's
+// in-app browser, so people tapping the DM button saw nothing.
+model HostedPage {
+  id          String   @id @default(cuid())
+  workspaceId String
+  sourceUrl   String
+  title       String?
+  html        String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  files     HostedFile[]
+
+  @@unique([workspaceId, sourceUrl])
+  @@index([sourceUrl])
+}
+
+// Files a hosted page refers to by relative path (images, css). Served from
+// /p/<pageId>/<version>/<path> with long-lived caching.
+model HostedFile {
+  id          String @id @default(cuid())
+  pageId      String
+  path        String
+  contentType String
+  data        Bytes
+
+  page HostedPage @relation(fields: [pageId], references: [id], onDelete: Cascade)
+
+  @@unique([pageId, path])
 }
