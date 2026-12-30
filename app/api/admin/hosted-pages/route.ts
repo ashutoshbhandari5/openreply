@@ -1,10 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentWorkspaceId } from "@/lib/auth";
 import { prisma } from "@/lib/db/client";
-import {
-  clearHostedPageCache,
-  isSafeHostedFilePath,
-} from "@/lib/tracking/hosted-pages";
+import { isSafeHostedFilePath } from "@/lib/tracking/hosted-pages";
+import { expireLinks } from "@/lib/tracking/link-cache";
 
 export const runtime = "nodejs";
 
@@ -118,12 +116,12 @@ export async function POST(request: NextRequest) {
     }
     return saved;
   });
-  clearHostedPageCache();
 
   const links = await prisma.trackedLink.findMany({
     where: { workspaceId, destinationUrl: sourceUrl },
     select: { slug: true },
   });
+  await expireLinks(links.map((link) => link.slug));
 
   return NextResponse.json({
     success: true,
@@ -138,7 +136,11 @@ export async function DELETE(request: NextRequest) {
   if (!sourceUrl) return badRequest("sourceUrl is required");
 
   const { count } = await prisma.hostedPage.deleteMany({ where: { workspaceId, sourceUrl } });
-  clearHostedPageCache();
+  const links = await prisma.trackedLink.findMany({
+    where: { workspaceId, destinationUrl: sourceUrl },
+    select: { slug: true },
+  });
+  await expireLinks(links.map((link) => link.slug));
   return NextResponse.json({ success: true, data: { deleted: count } });
 }
 

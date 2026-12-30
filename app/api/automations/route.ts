@@ -9,6 +9,7 @@ import {
   normalizeTopKeywords,
 } from "@/lib/tracking/analytics";
 import { buildTrackedUrl } from "@/lib/tracking/message";
+import { expireLinks } from "@/lib/tracking/link-cache";
 import { TRACKED_LINK_ORDER } from "@/lib/tracking/link-order";
 import {
   buildInitialCampaignLinks,
@@ -527,7 +528,12 @@ export async function PATCH(request: NextRequest) {
   // One transaction, so a save never lands half applied. Updating the campaign
   // first locks its row, which makes a second save of the same campaign wait
   // for this one before it reads the links.
-  const updated = await prisma.$transaction(async (tx) => {
+  const { updated, slugs } = await prisma.$transaction(async (tx) => {
+    // Read before the sync too, so a link the save removes is dropped as well.
+    const before = await tx.trackedLink.findMany({
+      where: { automationId },
+      select: { slug: true },
+    });
     const campaign = await tx.automation.update({
       where: { id: automationId },
       data: automationData,
@@ -541,8 +547,14 @@ export async function PATCH(request: NextRequest) {
       secondaryLabel: secondaryButtonLabel,
     });
 
-    return campaign;
+    return { updated: campaign, slugs: before.map((link) => link.slug) };
   });
+  if (
+    trackedDestinationUrl !== undefined ||
+    secondaryDestinationUrl !== undefined
+  ) {
+    await expireLinks(slugs);
+  }
 
   return NextResponse.json({ success: true, data: updated });
 }
@@ -575,6 +587,7 @@ export async function DELETE(request: NextRequest) {
 
   const existing = await prisma.automation.findFirst({
     where: { id: automationId, workspaceId },
+    select: { trackedLinks: { select: { slug: true } } },
   });
 
   if (!existing) {
@@ -585,6 +598,7 @@ export async function DELETE(request: NextRequest) {
   }
 
   await prisma.automation.delete({ where: { id: automationId } });
+  await expireLinks(existing.trackedLinks.map((link) => link.slug));
 
   return NextResponse.json({ success: true, data: { deleted: true } });
 }

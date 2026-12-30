@@ -32,47 +32,63 @@ vi.mock("@/lib/instagram/provider", async (importOriginal) => ({
 vi.mock("@/lib/db/client", () => ({ prisma: mockPrisma }));
 
 import {
-  adMediaFor,
+  adMediaByPost,
   reconcileComments,
 } from "../lib/polling/comment-reconciler";
 
 const POST = "18023946917554990";
 const AD = "17899788633163100";
 
-describe("adMediaFor", () => {
+describe("adMediaByPost", () => {
   beforeEach(() => {
     mockPrisma.$queryRaw.mockReset();
   });
 
   it("returns the ad media ids seen for the post", async () => {
-    mockPrisma.$queryRaw.mockResolvedValue([{ mediaId: AD }]);
-    await expect(adMediaFor(POST)).resolves.toEqual([AD]);
+    mockPrisma.$queryRaw.mockResolvedValue([{ postId: POST, mediaId: AD }]);
+    await expect(adMediaByPost([POST])).resolves.toEqual(new Map([[POST, [AD]]]));
   });
 
   it("never returns the post itself, so it is not swept twice", async () => {
     mockPrisma.$queryRaw.mockResolvedValue([
-      { mediaId: AD },
-      { mediaId: POST },
+      { postId: POST, mediaId: AD },
+      { postId: POST, mediaId: POST },
     ]);
-    await expect(adMediaFor(POST)).resolves.toEqual([AD]);
+    await expect(adMediaByPost([POST])).resolves.toEqual(new Map([[POST, [AD]]]));
   });
 
   it("drops rows without a media id", async () => {
     mockPrisma.$queryRaw.mockResolvedValue([
-      { mediaId: null },
-      { mediaId: AD },
+      { postId: POST, mediaId: null },
+      { postId: POST, mediaId: AD },
     ]);
-    await expect(adMediaFor(POST)).resolves.toEqual([AD]);
+    await expect(adMediaByPost([POST])).resolves.toEqual(new Map([[POST, [AD]]]));
   });
 
   it("returns nothing when the post was never boosted", async () => {
     mockPrisma.$queryRaw.mockResolvedValue([]);
-    await expect(adMediaFor(POST)).resolves.toEqual([]);
+    await expect(adMediaByPost([POST])).resolves.toEqual(new Map());
   });
 
   it("swallows a query failure, leaving the post itself still swept", async () => {
     mockPrisma.$queryRaw.mockRejectedValue(new Error("connection lost"));
-    await expect(adMediaFor(POST)).resolves.toEqual([]);
+    await expect(adMediaByPost([POST])).resolves.toEqual(new Map());
+  });
+});
+
+describe("sweep database load", () => {
+  it("scans the webhook table once however many campaigns are live", async () => {
+    const campaign = (n: number) => ({
+      id: `c${n}`, name: `C${n}`, workspaceId: "w", postId: `post${n}`,
+      matchAnyWord: false, keywords: ["AI"], publicReplyEnabled: false,
+      instagramAccount: { id: "conn", instagramId: "owner", provider: "META", accessToken: "t" },
+    });
+    mockPrisma.$queryRaw.mockReset().mockResolvedValue([{ postId: "post2", mediaId: AD }]);
+    mockPrisma.automation.findMany.mockResolvedValue([1, 2, 3].map(campaign));
+    readComments.mockReset().mockResolvedValue([]);
+    await reconcileComments();
+    expect(mockPrisma.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(readComments.mock.calls.map(([arg]) => arg.mediaId)).toEqual(["post1", "post2", AD, "post3"]);
   });
 });
 

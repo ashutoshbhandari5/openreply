@@ -11,22 +11,11 @@ export type HostedPageView = {
   filePaths: string[];
 };
 
-const CACHE_TTL_MS = 60_000;
-const cache = new Map<string, { at: number; page: HostedPageView | null }>();
-
-/** Clears the in-memory cache (tests, and after an upload on this instance). */
-export function clearHostedPageCache() {
-  cache.clear();
-}
-
-export async function findHostedPage(
+/** Reads the copy from the database. Links go through link-cache.ts instead. */
+export async function loadHostedPage(
   workspaceId: string,
   sourceUrl: string
 ): Promise<HostedPageView | null> {
-  const key = `${workspaceId}\n${sourceUrl}`;
-  const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.page;
-
   const row = await prisma.hostedPage.findUnique({
     where: { workspaceId_sourceUrl: { workspaceId, sourceUrl } },
     select: {
@@ -36,7 +25,7 @@ export async function findHostedPage(
       files: { select: { path: true } },
     },
   });
-  const page = row
+  return row
     ? {
         id: row.id,
         html: row.html,
@@ -44,8 +33,6 @@ export async function findHostedPage(
         filePaths: row.files.map((file) => file.path),
       }
     : null;
-  cache.set(key, { at: Date.now(), page });
-  return page;
 }
 
 /**

@@ -96,12 +96,16 @@ export async function reconcileComments(): Promise<void> {
 
   const sinceMs = Date.now() - LOOKBACK_HOURS * 60 * 60 * 1000;
   const tokenCache = new Map<string, InstagramContext | null>();
+  const adMedia = await adMediaByPost(
+    automations.flatMap((a) => (a.postId ? [a.postId] : []))
+  );
 
   for (const automation of automations) {
     const stat = await sweepCampaign({
       automation: automation,
       sinceMs: sinceMs,
       tokenCache: tokenCache,
+      adMedia: adMedia,
     }).catch(
       (error): SweepStat => ({
         campaign: automation.name,
@@ -120,6 +124,7 @@ async function sweepCampaign({
   automation,
   sinceMs,
   tokenCache,
+  adMedia,
 }: {
   automation: {
     id: string;
@@ -142,6 +147,7 @@ async function sweepCampaign({
   };
   sinceMs: number;
   tokenCache: Map<string, InstagramContext | null>;
+  adMedia: Map<string, string[]>;
 }): Promise<SweepStat> {
   const account = automation.instagramAccount;
   const stat: SweepStat = {
@@ -175,7 +181,7 @@ async function sweepCampaign({
   const mediaIds: string[] = [];
   if (automation.postId) {
     mediaIds.push(automation.postId);
-    mediaIds.push(...(await adMediaFor(automation.postId)));
+    mediaIds.push(...(adMedia.get(automation.postId) ?? []));
   } else if (automation.matchAnyPost) {
     try {
       const media = await getUserMedia({
@@ -305,7 +311,7 @@ async function sweepCampaign({
 }
 
 /**
- * Ad copies of a post, as seen in webhooks already received.
+ * Ad copies of each post, as seen in webhooks already received.
  *
  * Boosting a post gives it a second media id: comments left on the ad arrive
  * with the ad's `media.id` and the post's id in `original_media_id`. The sweep
@@ -319,28 +325,39 @@ async function sweepCampaign({
  * a single comment on it has arrived. That is enough for the failure being
  * covered here, where some webhooks arrive and others do not.
  *
- * The scan unpacks every stored webhook payload, and it runs once per campaign
- * on every sweep, so it only looks as far back as the sweep itself
- * (LOOKBACK_HOURS). A 90-day window here pinned the free database's CPU.
+ * The scan unpacks every webhook payload in the window, so it runs once per
+ * sweep for all posts together and only looks as far back as the sweep itself
+ * (LOOKBACK_HOURS). Running it once per campaign pinned the free database's CPU
+ * every five minutes, and took the DM links down with it.
  */
-export async function adMediaFor(postId: string): Promise<string[]> {
+export async function adMediaByPost(
+  postIds: string[]
+): Promise<Map<string, string[]>> {
+  const byPost = new Map<string, string[]>();
+  if (postIds.length === 0) return byPost;
   try {
-    const rows = await prisma.$queryRaw<{ mediaId: string | null }[]>`
-      SELECT DISTINCT change->'value'->'media'->>'id' AS "mediaId"
+    const rows = await prisma.$queryRaw<
+      { postId: string; mediaId: string | null }[]
+    >`
+      SELECT DISTINCT
+        change->'value'->'media'->>'original_media_id' AS "postId",
+        change->'value'->'media'->>'id' AS "mediaId"
       FROM "WebhookEvent" w,
            jsonb_array_elements(w.payload::jsonb->'entry') entry,
            jsonb_array_elements(entry->'changes') change
       WHERE change->>'field' = 'comments'
-        AND change->'value'->'media'->>'original_media_id' = ${postId}
+        AND change->'value'->'media'->>'original_media_id' = ANY(${[...new Set(postIds)]})
         AND w."createdAt" > ${new Date(Date.now() - LOOKBACK_HOURS * 60 * 60 * 1000)}
     `;
-    return rows
-      .map((r) => r.mediaId)
-      .filter((id): id is string => Boolean(id) && id !== postId);
-  } catch {
-    // A failure here must not stop the sweep: the post itself is still checked.
-    return [];
+    for (const { postId, mediaId } of rows) {
+      if (!mediaId || mediaId === postId) continue;
+      byPost.set(postId, [...(byPost.get(postId) ?? []), mediaId]);
+    }
+  } catch (error) {
+    // A failure here must not stop the sweep: the posts are still checked.
+    console.error("[sweep] ad media lookup failed", errMessage(error));
   }
+  return byPost;
 }
 
 async function recordSweep(

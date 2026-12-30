@@ -26,7 +26,8 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
   }
 
-  const startedAt = new Date().toISOString();
+  const startedMs = Date.now();
+  const startedAt = new Date(startedMs).toISOString();
   const beat = () =>
     recordWorkerHeartbeat({ pid: process.pid, hostname: os.hostname(), startedAt }).catch(
       (error) => console.error("[Drain] Heartbeat failed:", error instanceof Error ? error.message : error)
@@ -54,7 +55,11 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    await new Promise((resolve) => setTimeout(resolve, RUN_FOR_MS));
+    // The worker is already sending while the sweep runs, so the sweep counts
+    // towards the run. Waiting the full time on top of it pushed runs past
+    // maxDuration, and a killed run leaves its database work behind.
+    const remainingMs = Math.max(0, RUN_FOR_MS - (Date.now() - startedMs));
+    await new Promise((resolve) => setTimeout(resolve, remainingMs));
   } finally {
     clearInterval(heartbeatTimer);
     // Waits for in-flight jobs to finish before returning.
