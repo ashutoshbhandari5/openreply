@@ -8,6 +8,8 @@ const { mockPrisma } = vi.hoisted(() => ({
     linkClick: {
       create: vi.fn(),
     },
+    hostedPage: { findUnique: vi.fn().mockResolvedValue(null) },
+    automation: { findMany: vi.fn().mockResolvedValue([]) },
   },
 }));
 
@@ -15,10 +17,20 @@ vi.mock("@/lib/db/client", () => ({
   prisma: mockPrisma,
 }));
 
+const { cacheStore } = vi.hoisted(() => ({ cacheStore: new Map<string, unknown>() }));
+vi.mock("@vercel/functions", () => ({
+  getCache: () => ({
+    get: async (key: string) => cacheStore.get(key) ?? null,
+    set: async (key: string, value: unknown) => void cacheStore.set(key, value),
+    delete: async (key: string) => void cacheStore.delete(key),
+  }),
+}));
+
 import { GET } from "../app/r/[slug]/route";
 
 beforeEach(() => {
   vi.clearAllMocks();
+  cacheStore.clear();
 });
 
 describe("tracked link redirect route", () => {
@@ -93,7 +105,7 @@ describe("tracked link redirect route", () => {
     }
   });
 
-  it("redirects unknown slugs to the homepage without logging a click", async () => {
+  it("shows the moved page for unknown slugs without logging a click", async () => {
     mockPrisma.trackedLink.findUnique.mockResolvedValue(null);
 
     const response = await GET(
@@ -103,8 +115,8 @@ describe("tracked link redirect route", () => {
       { params: Promise.resolve({ slug: "missing" }) }
     );
 
-    expect(response.status).toBe(302);
-    expect(response.headers.get("location")).toBe("https://manychat-alternative.com/");
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("This link moved");
     expect(mockPrisma.linkClick.create).not.toHaveBeenCalled();
   });
 });
